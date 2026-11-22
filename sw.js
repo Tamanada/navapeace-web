@@ -1,7 +1,7 @@
 // ── NAVA PEACE · Service Worker ───────────────────────────────────────────────
 // Handles: Push notifications + Static asset caching (PWA offline support)
 
-const CACHE_VERSION = 'nava-peace-v6';
+const CACHE_VERSION = 'nava-peace-v8';
 const STATIC_ASSETS = [
   '/',
   '/peace.html',
@@ -23,6 +23,7 @@ const STATIC_ASSETS = [
   '/discovery.js',
   '/share-card.js',
   '/lang.js',
+  '/nava-api.js',
 ];
 
 // ── INSTALL — pre-cache static shell ─────────────────────────────────────────

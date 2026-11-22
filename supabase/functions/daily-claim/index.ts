@@ -85,10 +85,10 @@ serve(async (req) => {
   try { body = await req.json(); }
   catch { return json({ error: 'Invalid JSON' }, 400, CORS); }
 
-  const { initData, uid } = body as { initData?: string; uid?: string };
+  const { initData } = body as { initData?: string };
 
   const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
-  const IS_PROD   = !!Deno.env.get('DENO_DEPLOYMENT_ID');
+  if (!BOT_TOKEN) return json({ error: 'Server misconfigured' }, 500, CORS);
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
@@ -97,32 +97,26 @@ serve(async (req) => {
 
   let userUid: string;
 
-  if (IS_PROD) {
-    // ── Production : validation initData obligatoire ──────────────────────────
-    if (!initData) return json({ error: 'initData required' }, 401, CORS);
-    const { valid, userId } = await verifyInitData(initData, BOT_TOKEN);
-    if (!valid || !userId)  return json({ error: 'Invalid initData' }, 401, CORS);
+  // ── Validation initData obligatoire. Aucun mode dev: sans signature valide, on refuse. ──
+  if (!initData) return json({ error: 'initData required' }, 401, CORS);
+  const { valid, userId } = await verifyInitData(initData, BOT_TOKEN);
+  if (!valid || !userId)  return json({ error: 'Invalid initData' }, 401, CORS);
 
-    // Récupérer le uid Supabase depuis user_telegram
-    const { data: tgRow, error: tgErr } = await supabase
-      .from('user_telegram')
-      .select('user_uid')
-      .eq('telegram_id', userId)
-      .maybeSingle();
-    if (tgErr || !tgRow?.user_uid) return json({ error: 'User not found' }, 404, CORS);
-    userUid = tgRow.user_uid;
-  } else {
-    // ── Dev local : uid direct accepté ───────────────────────────────────────
-    if (!uid) return json({ error: 'uid required in dev mode' }, 400, CORS);
-    userUid = uid;
-  }
+  // Récupérer le uid Supabase depuis user_telegram (telegram_id est UNIQUE depuis 20261122000000)
+  const { data: tgRow, error: tgErr } = await supabase
+    .from('user_telegram')
+    .select('user_uid')
+    .eq('telegram_id', userId)
+    .maybeSingle();
+  if (tgErr || !tgRow?.user_uid) return json({ error: 'User not found' }, 404, CORS);
+  userUid = tgRow.user_uid;
 
   // ── Exécuter le claim (tout le calcul est server-side en SQL) ─────────────
   const { data, error } = await supabase.rpc('nava_execute_claim', { p_uid: userUid });
 
   if (error) {
     console.error('nava_execute_claim error:', error);
-    return json({ error: 'Claim failed', detail: error.message }, 500, CORS);
+    return json({ error: 'Claim failed' }, 500, CORS);
   }
 
   const result = Array.isArray(data) ? data[0] : data;

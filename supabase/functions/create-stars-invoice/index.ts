@@ -117,6 +117,18 @@ const TIERS: Record<string, Tier> = {
   },
 };
 
+// Server-side price list in Telegram Stars. The amount sent by the browser is IGNORED.
+// MUST match STARS_PRICES in market.html (a test compares both).
+const STARS_PRICES: Record<string, { single: number; bundle: number }> = {
+  PEACE_GARDENER:    { single: 1100,  bundle: 1100  },
+  PEACE_GUARDIAN:    { single: 2200,  bundle: 2640  },
+  PEACE_GUIDE:       { single: 3300,  bundle: 4950  },
+  PEACE_ILLUMINATOR: { single: 4400,  bundle: 7480  },
+  PEACE_LEGEND:      { single: 5500,  bundle: 10340 },
+  ANGEL_OF_PEACE:    { single: 11000, bundle: 23100 },
+  PEACE_POWER:       { single: 22000, bundle: 46200 },
+};
+
 serve(async (req: Request) => {
   const CORS = corsHeaders(req);
 
@@ -139,9 +151,8 @@ serve(async (req: Request) => {
 
     // ── Validate Telegram initData HMAC ──────────────────────
     // Required to ensure requests come from real Telegram WebApp users.
-    // Skip validation only in local dev (no initData available).
-    const IS_PROD = Deno.env.get("DENO_DEPLOYMENT_ID") !== undefined;
-    if (IS_PROD) {
+    // No dev mode: the signature is always required.
+    {
       if (!initData || typeof initData !== "string" || initData.length < 10) {
         return new Response(JSON.stringify({ error: "initData required" }), {
           status: 401,
@@ -162,9 +173,18 @@ serve(async (req: Request) => {
     let t: Tier;
     if ((tier as string) === "nft_purchase") {
       // NFT purchase: custom amount passed directly from the client
-      if (!nft_tier || typeof nft_amount !== "number" || nft_amount < 1 || nft_amount > 100000) {
-        return new Response(JSON.stringify({ error: "Invalid NFT tier or amount" }), {
+      const price = typeof nft_tier === "string" ? STARS_PRICES[nft_tier] : undefined;
+      if (!price) {
+        return new Response(JSON.stringify({ error: "Invalid NFT tier" }), {
           status: 400,
+          headers: { ...CORS, "Content-Type": "application/json" },
+        });
+      }
+      const expectedAmount = is_bundle ? price.bundle : price.single;
+      // The price is decided here, never by the browser. A stale page gets a clear answer.
+      if (typeof nft_amount === "number" && Math.round(nft_amount) !== expectedAmount) {
+        return new Response(JSON.stringify({ error: "Price changed", expected: expectedAmount }), {
+          status: 409,
           headers: { ...CORS, "Content-Type": "application/json" },
         });
       }
@@ -176,7 +196,7 @@ serve(async (req: Request) => {
         title:       `🕊 ${nftName}`,
         description: `NAVA PEACE NFT — ${nftName}. Secure your place in the peace movement.`,
         payload:     nftPayload,
-        amount:      Math.round(nft_amount),
+        amount:      expectedAmount,
       };
     } else {
       t = TIERS[tier as string];

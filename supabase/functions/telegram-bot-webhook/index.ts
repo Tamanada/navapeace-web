@@ -46,6 +46,32 @@ const BUNDLES: Record<string, string[]> = {
   PEACE_GARDENER:    ['PEACE_GARDENER','PEACE_LOVER'],
 };
 
+// Server-side price list in Telegram Stars. The amount sent by the browser is IGNORED.
+// MUST match STARS_PRICES in market.html (a test compares both).
+const STARS_PRICES: Record<string, { single: number; bundle: number }> = {
+  PEACE_GARDENER:    { single: 1100,  bundle: 1100  },
+  PEACE_GUARDIAN:    { single: 2200,  bundle: 2640  },
+  PEACE_GUIDE:       { single: 3300,  bundle: 4950  },
+  PEACE_ILLUMINATOR: { single: 4400,  bundle: 7480  },
+  PEACE_LEGEND:      { single: 5500,  bundle: 10340 },
+  ANGEL_OF_PEACE:    { single: 11000, bundle: 23100 },
+  PEACE_POWER:       { single: 22000, bundle: 46200 },
+};
+
+// Returns a reason when an NFT invoice payload is paid less than its price, otherwise null.
+function nftPriceProblem(payload: string, paid: number): string | null {
+  if (!payload.startsWith('{')) return null;          // donations are not priced here
+  try {
+    const p = JSON.parse(payload) as { tc?: string; b?: boolean };
+    const price = p.tc ? STARS_PRICES[p.tc] : undefined;
+    if (!price) return 'unknown_tier';
+    const expected = p.b ? price.bundle : price.single;
+    return paid < expected ? `underpaid:${paid}<${expected}` : null;
+  } catch {
+    return 'bad_payload';
+  }
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -143,6 +169,14 @@ async function handlePayment(update: Record<string, unknown>): Promise<void> {
       return;
     }
 
+    // Never grant a tier for less than its price (the invoice amount is chosen server-side,
+    // this is the second lock in case an old or forged invoice exists).
+    const problem = nftPriceProblem(payload, amount);
+    if (problem) {
+      console.error(`NFT purchase rejected (${problem}): tier=${tierCode} bundle=${isBundle} paid=${amount} tg_id=${tgId}`);
+      return;
+    }
+
     const codes = isBundle ? (BUNDLES[tierCode] ?? [tierCode]) : [tierCode];
     await grantBadges(sb, uid, codes);
     await logPurchase(sb, uid, tierCode, isBundle, amount);
@@ -154,6 +188,16 @@ async function handlePayment(update: Record<string, unknown>): Promise<void> {
       price_stars: amount, wallet_addr: 'donation',
       status: 'donation_confirmed', payment_method: 'stars',
     }).catch(() => {/* idempotency: ignore duplicate */});
+    // History + donor badge are written HERE, after Telegram confirmed the payment.
+    // The browser used to write them itself, without any proof of payment.
+    const kind = payload.slice('donation_'.length);
+    if (['cafe', 'dove', 'arch'].includes(kind)) {
+      await sb.from('nava_donations').insert({ user_uid: uid, tier: payload, stars: amount })
+        .then(() => {}, () => {/* history only */});
+      // plain INSERT on purpose: a duplicate raises 23505 and pays nothing
+      await sb.from('nava_discoveries').insert({ user_uid: uid, section: `donor_${kind}` })
+        .then(() => {}, () => {/* already recorded */});
+    }
     console.log(`✓ Recorded donation ${payload} for uid=${uid}`);
   }
 }
@@ -222,6 +266,16 @@ Deno.serve(async (req: Request) => {
     // ── pre_checkout_query: MUST answer within 10 seconds ─────────────────
     if (update.pre_checkout_query) {
       const pq = update.pre_checkout_query as Record<string, unknown>;
+      const priceProblem = nftPriceProblem(String(pq.invoice_payload ?? ''), Number(pq.total_amount ?? 0));
+      if (priceProblem) {
+        await telegramPost('answerPreCheckoutQuery', {
+          pre_checkout_query_id: pq.id,
+          ok: false,
+          error_message: 'This price is no longer valid. Please reopen the shop and try again.',
+        });
+        console.warn(`Refused pre_checkout_query ${pq.id}: ${priceProblem}`);
+        return json({ ok: true });
+      }
       await telegramPost('answerPreCheckoutQuery', {
         pre_checkout_query_id: pq.id,
         ok: true,

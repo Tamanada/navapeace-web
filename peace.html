@@ -50,6 +50,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="supabase_config.js"></script>
   <script src="share-card.js"></script>
+  <script src="nava-api.js?v=1"></script>
   <script src="block_check.js"></script>
   <script src="lang.js?v=8"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" crossorigin="anonymous"></script>
@@ -1130,30 +1131,6 @@
       } catch(e) { console.warn('daily-claim', e); }
     }
 
-    // ── Résolution de code parrainage (gère confusion O/0) ──────────
-    async function _resolveRefCode(sb, code) {
-      if (!code || code.length < 6) return null;
-      const { data } = await sb.from('peace_votes').select('referral_code')
-        .eq('referral_code', code).limit(1).maybeSingle();
-      if (data) return code;
-      // Essaie toutes les combinaisons O↔0 sur les positions ambiguës
-      const pos = [];
-      for (let i = 0; i < code.length; i++) {
-        if (code[i] === '0' || code[i] === 'O') pos.push(i);
-      }
-      for (let mask = 1; mask < (1 << pos.length); mask++) {
-        const c = code.split('');
-        for (let j = 0; j < pos.length; j++) {
-          if (mask & (1 << j)) c[pos[j]] = c[pos[j]] === '0' ? 'O' : '0';
-        }
-        const variant = c.join('');
-        const { data: d } = await sb.from('peace_votes').select('referral_code')
-          .eq('referral_code', variant).limit(1).maybeSingle();
-        if (d) return variant;
-      }
-      return null; // code inconnu même après toutes les variantes
-    }
-
     // ── Clic sur le bouton ──────────────────────────────────────────
     let _voting = false; // guard contre double-submit
     async function choosePeace() {
@@ -1180,57 +1157,23 @@
 
       let alreadyVotedToday = false;
 
-      if (sb) {
-        // Enregistrer l'action du jour dans peace_votes (avec profil complet)
-        try {
-          const { error } = await sb.from('peace_votes').insert({
-            user_uid:      uid,
-            country:       country,
-            age:           age,
-            gender:        gender,
-            referral_code: referralCode,
-            referred_by:   referredBy,
-            source: (typeof NAVA_TG !== 'undefined' && NAVA_TG.isTelegram) ? 'telegram' : 'web',
-          });
-          // Save Telegram link separately in user_telegram (isolated table)
-          if (typeof NAVA_TG !== 'undefined' && NAVA_TG.isTelegram && NAVA_TG.user?.id) {
-            sb.from('user_telegram').upsert(
-              { user_uid: uid, telegram_id: String(NAVA_TG.user.id), updated_at: new Date().toISOString() },
-              { onConflict: 'user_uid' }
-            ).then(() => {}).catch(() => {});
-          }
-          if (error) {
-            // Code 23505 = unique constraint violation (déjà voté aujourd'hui)
-            if (error.code === '23505' || error.message?.includes('unique')) {
-              // 23505 = déjà voté aujourd'hui (multi-tab, localStorage effacé, etc.)
-              alreadyVotedToday = true;
-              markVoteSynced(TODAY); // déjà en DB → synced
-            } else {
-              console.warn('Vote insert error', error);
-            }
-          } else {
-            markVoteSynced(TODAY); // insert réussi → synced
-          }
-        } catch(e) { console.warn('Vote insert error', e); }
-
-        // Récompenser le parrain si applicable (seulement si vote réel)
-        // Résolution fuzzy O/0 : essaie toutes les combinaisons O↔0 si code inconnu
-        if (referredBy && !alreadyVotedToday) {
-          try {
-            const resolved = await _resolveRefCode(sb, referredBy);
-            if (resolved) {
-              if (resolved !== referredBy) {
-                try { localStorage.setItem('nava_peace_referred_by', resolved); } catch(_) {}
-              }
-              const { data: _existRef } = await sb.from('referral_points')
-                .select('id').eq('referral_code', resolved).eq('user_uid', uid).maybeSingle();
-              if (!_existRef) {
-                const { error: _refErr } = await sb.from('referral_points')
-                  .insert({ referral_code: resolved, user_uid: uid });
-                if (_refErr && _refErr.code !== '23505') console.warn('Referral point error', _refErr);
-              }
-            }
-          } catch(e) { console.warn('Referral point error', e); }
+      // Vote, code de parrainage et crédit du parrain sont enregistrés par le SERVEUR (nava-action):
+      // l'identité vient de la signature Telegram et la date du vote est celle du serveur.
+      {
+        const r = await NAVA_API.vote({
+          country:       country,
+          age:           age,
+          gender:        gender,
+          proposed_code: referralCode,
+          referred_by:   referredBy,
+        });
+        if (r.ok && r.data) {
+          if (r.data.ref_code) { try { localStorage.setItem('nava_peace_ref_code', r.data.ref_code); } catch(_) {} }
+          // déjà voté ce jour UTC (autre appareil, autre onglet, ou minuit local avant minuit UTC)
+          if (r.data.already_voted) alreadyVotedToday = true;
+          markVoteSynced(TODAY);
+        } else {
+          console.warn('Vote not recorded yet, it stays in the local log and is retried', r.status);
         }
       }
 
@@ -1755,23 +1698,21 @@
 
       for (const entry of unsynced) {
         try {
-          // P2 fix: use real timestamp if available, fallback to noon UTC
-          const created_at = entry.ts || (entry.date + 'T12:00:00.000Z');
-          const { error } = await sb.from('peace_votes').insert({
-            user_uid:      uid,
-            country:       ctry,
-            referral_code: refCode,
-            created_at:    created_at,
-            source: (typeof NAVA_TG !== 'undefined' && NAVA_TG.isTelegram) ? 'telegram' : 'web',
-          });
-          // Save Telegram link separately in user_telegram (isolated table)
-          if (typeof NAVA_TG !== 'undefined' && NAVA_TG.isTelegram && NAVA_TG.user?.id) {
-            sb.from('user_telegram').upsert(
-              { user_uid: uid, telegram_id: String(NAVA_TG.user.id), updated_at: new Date().toISOString() },
-              { onConflict: 'user_uid' }
-            ).then(() => {}).catch(() => {});
+          // Le serveur garde la date d'un vote hors ligne seulement s'il a moins de 36 h.
+          // Au-delà il serait enregistré à la date du jour: on l'abandonne proprement.
+          const ageMs = entry.ts ? (Date.now() - new Date(entry.ts).getTime()) : 0;
+          if ((entry.ts && ageMs > 36 * 3600 * 1000) || (!entry.ts && entry.date !== TODAY)) {
+            markVoteSynced(entry.date);
+            continue;
           }
-          if (!error || error.code === '23505' || error.message?.includes('unique')) {
+          const r = await NAVA_API.vote({
+            country:       ctry,
+            proposed_code: refCode,
+            referred_by:   localStorage.getItem('nava_peace_referred_by'),
+            ts:            entry.ts || null,
+          });
+          if (r.ok) {
+            if (r.data && r.data.ref_code) { try { localStorage.setItem('nava_peace_ref_code', r.data.ref_code); } catch(_) {} }
             markVoteSynced(entry.date);
           }
         } catch(e) { /* réseau indisponible — réessai au prochain chargement */ }
@@ -1882,26 +1823,24 @@
         const alreadyClaimed = new Set((streakRewards||[]).map(r => r.streak_days));
         let streakDovesTotal = (streakRewards||[]).reduce((s,r) => s + (r.doves_awarded||0), 0);
 
-        // Attribuer jalons basés sur le meilleur streak jamais atteint
+        // Les jalons sont attribués par le SERVEUR quand le vote est enregistré.
+        // Ici on lit les jalons et on félicite une seule fois pour chaque nouveau.
+        let _seen = null;
+        try { _seen = JSON.parse(localStorage.getItem('nava_streak_seen') || 'null'); } catch(_) {}
+        const _firstRun = _seen === null;
+        if (_firstRun) _seen = {};
         for (const m of STREAK_MILESTONES) {
-          if (maxStreak >= m.days && !alreadyClaimed.has(m.days)) {
-            try {
-              const { error } = await sb.from('nava_streak_rewards').insert({
-                user_uid: uid, streak_days: m.days, doves_awarded: m.doves
-              });
-              if (!error) {
-                streakDovesTotal += m.doves;
-                alreadyClaimed.add(m.days);
-                // Toast discret
-                const t = document.createElement('div');
-                t.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:rgba(255,165,0,0.92);color:#fff;padding:10px 22px;border-radius:20px;font-size:14px;letter-spacing:2px;z-index:9999;pointer-events:none;';
-                t.textContent = '🔥 STREAK DOVE +' + m.doves + ' (' + m.days + ' DAYS)';
-                document.body.appendChild(t);
-                setTimeout(() => t.remove(), 3500);
-              }
-            } catch(e) {}
+          if (alreadyClaimed.has(m.days) && !_seen[m.days]) {
+            _seen[m.days] = 1;
+            if (_firstRun) continue;   // historique: pas de toast au premier chargement
+            const t = document.createElement('div');
+            t.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:rgba(255,165,0,0.92);color:#fff;padding:10px 22px;border-radius:20px;font-size:14px;letter-spacing:2px;z-index:9999;pointer-events:none;';
+            t.textContent = '🔥 STREAK DOVE +' + m.doves + ' (' + m.days + ' DAYS)';
+            document.body.appendChild(t);
+            setTimeout(() => t.remove(), 3500);
           }
         }
+        try { localStorage.setItem('nava_streak_seen', JSON.stringify(_seen)); } catch(_) {}
         localStorage.setItem('nava_streak_doves', streakDovesTotal);
 
         // Stocker le nombre de votes réels séparément (utilisé par initVotesLog)

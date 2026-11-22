@@ -11,7 +11,16 @@
                h.indexOf('tgWebAppVersion') !== -1 ||
                !!window.TelegramWebviewProxy ||
                !!(window.Telegram && window.Telegram.WebApp);
-    if (!isTg) window.location.replace('/shop');
+    if (!isTg) {
+      // Keep the invitation code: a friend opening a web invite link goes to the bot WITH it.
+      var _r = '';
+      try {
+        var _q = new URLSearchParams(window.location.search);
+        var _c = (_q.get('ref') || _q.get('startapp') || '').trim();
+        if (/^[A-Za-z0-9_-]{4,20}$/.test(_c)) _r = '?startapp=' + encodeURIComponent(_c.toUpperCase());
+      } catch (e) {}
+      window.location.replace(_r ? 'https://t.me/NavaPeaceBot/app' + _r : '/shop');
+    }
   })();
   </script>
   <meta charset="UTF-8" />

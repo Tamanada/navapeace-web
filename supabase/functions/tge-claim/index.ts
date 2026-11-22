@@ -127,13 +127,14 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = await req.json();
-    const { initData, dev_uid } = body as { initData?: string; dev_uid?: string };
+    const { initData } = body as { initData?: string };
 
     // ── 1. Identity resolution ────────────────────────────────
-    const IS_PROD = !!Deno.env.get('DENO_DEPLOYMENT_ID');
+    // No dev mode: identity always comes from a valid, signed initData.
+    if (!BOT_TOKEN) return json({ error: 'Server misconfigured' }, 500, CORS);
     let user_uid: string | null = null;
 
-    if (IS_PROD) {
+    {
       if (!initData || initData.length < 10) {
         return json({ error: 'initData required' }, 401, CORS);
       }
@@ -145,10 +146,6 @@ Deno.serve(async (req: Request) => {
       if (!user_uid) {
         return json({ error: 'User not found — vote first on the PEACE tab' }, 404, CORS);
       }
-    } else {
-      // Dev mode: accept dev_uid directly (not safe for prod)
-      user_uid = dev_uid ?? null;
-      if (!user_uid) return json({ error: 'dev_uid required in dev mode' }, 400, CORS);
     }
 
     // ── 2. Check for existing claim ───────────────────────────

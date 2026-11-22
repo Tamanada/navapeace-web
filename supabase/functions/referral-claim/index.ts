@@ -161,7 +161,7 @@ async function callClaimRpc(uid: string): Promise<Record<string, unknown>> {
 async function checkEligibility(uid: string): Promise<Record<string, unknown>> {
   // Get real ref_code
   const pvRes  = await dbQuery(
-    `peace_votes?user_uid=eq.${encodeURIComponent(uid)}&select=referral_code&limit=1`,
+    `nava_user_codes?user_uid=eq.${encodeURIComponent(uid)}&select=referral_code&limit=1`,
   );
   const pvRows = await pvRes.json() as { referral_code: string }[];
   const refCode = pvRows?.[0]?.referral_code;
@@ -211,35 +211,20 @@ Deno.serve(async (req: Request) => {
   const { action, initData } = body as { action?: string; initData?: string };
   if (!action) return json({ error: 'action required' }, 400, CORS);
 
-  // ── Validate Telegram initData ───────────────────────────
-  // Skip only in local dev (no DENO_DEPLOYMENT_ID).
-  const IS_PROD = Deno.env.get('DENO_DEPLOYMENT_ID') !== undefined;
-  if (!BOT_TOKEN && IS_PROD) {
+  // ── Validate Telegram initData (no dev mode: fail closed) ─
+  if (!BOT_TOKEN) {
     return json({ error: 'Server misconfigured — missing bot token' }, 500, CORS);
   }
-
-  let telegramUserId: number | undefined;
-
-  if (IS_PROD) {
-    if (!initData || typeof initData !== 'string' || initData.length < 10) {
-      return json({ error: 'initData required' }, 401, CORS);
-    }
-    const verification = await verifyTelegramInitData(initData, BOT_TOKEN);
-    if (!verification.valid) {
-      return json({ error: 'Unauthorized: invalid or expired initData' }, 401, CORS);
-    }
-    telegramUserId = verification.userId;
-    if (!telegramUserId) {
-      return json({ error: 'Could not extract Telegram user id from initData' }, 401, CORS);
-    }
-  } else {
-    // Local dev: allow uid to be passed directly for testing
-    const devUid = body.uid as string | undefined;
-    if (!devUid) return json({ error: 'uid required in local dev mode' }, 400, CORS);
-
-    if (action === 'check') return json(await checkEligibility(devUid), 200, CORS);
-    if (action === 'claim') return json(await callClaimRpc(devUid), 200, CORS);
-    return json({ error: `Unknown action: ${action}` }, 400, CORS);
+  if (!initData || typeof initData !== 'string' || initData.length < 10) {
+    return json({ error: 'initData required' }, 401, CORS);
+  }
+  const verification = await verifyTelegramInitData(initData, BOT_TOKEN);
+  if (!verification.valid) {
+    return json({ error: 'Unauthorized: invalid or expired initData' }, 401, CORS);
+  }
+  const telegramUserId = verification.userId;
+  if (!telegramUserId) {
+    return json({ error: 'Could not extract Telegram user id from initData' }, 401, CORS);
   }
 
   // ── Derive real uid from Telegram id ────────────────────

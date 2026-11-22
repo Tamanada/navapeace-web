@@ -48,6 +48,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="supabase_config.js"></script>
   <script src="share-card.js"></script>
+  <script src="nava-api.js?v=1"></script>
   <script src="discovery.js"></script>
   <script src="block_check.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -2437,23 +2438,15 @@
     document.getElementById('edit-form').style.display = 'none';
     document.querySelector('.edit-btn').textContent = t('edit_btn');
 
-    // Sync profile changes to DB (update ALL votes for this user)
+    // Sync profile changes through the SERVER (it updates ALL the votes of this user)
     try {
-      var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      var uid = localStorage.getItem('nava_peace_uid');
-      if (uid) {
-        var updates = {};
-        if (country) updates.country = country;
-        if (age)     updates.age = parseInt(age, 10);
-        if (gender)  updates.gender = gender;
-
-        if (Object.keys(updates).length > 0) {
-          await sb.from('peace_votes')
-            .update(updates)
-            .eq('user_uid', uid);
-          console.log('Profile synced to DB');
-        }
-      }
+      const r = await NAVA_API.updateProfile({
+        country: country || null,
+        age:     age ? parseInt(age, 10) : null,
+        gender:  gender || null,
+      });
+      if (r.ok && r.data && r.data.status === 'ok') console.log('Profile synced to DB');
+      else console.warn('Profile sync to DB failed', r.status);
     } catch(e) { console.warn('Profile sync to DB failed:', e); }
   }
 
@@ -2642,9 +2635,13 @@
 
     // ── Compte actif : chargement depuis DB (source de vérité) ──
     const uid2    = localStorage.getItem('nava_peace_uid');
+    if (!uid2) return;   // nothing to load: the stored values shown above stay
     let refCode = localStorage.getItem('nava_peace_ref_code');
-    let ownActions = parseInt(localStorage.getItem('nava_peace_days') || '0', 10);
+    let ownActions = parseInt(localStorage.getItem('nava_peace_vote_count') || '0', 10); // votes only: nava_peace_days holds the TOTAL
     let streak = 0;
+    // Last known value of each component: a failed request must neither erase nor inflate the total
+    let _cache = {};
+    try { _cache = JSON.parse(localStorage.getItem('nava_doves_cache') || '{}') || {}; } catch(_) {}
     try {
       if (uid2) {
         const sb2b = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -2691,13 +2688,13 @@
     }
 
     // Discovery doves
-    let discoveryDoves = 0;
+    let discoveryDoves = _cache.disc || 0;
     try {
       if (uid2) {
         const sbD = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-        const { count: dc } = await sbD.from('nava_discoveries')
+        const { count: dc, error: dErr } = await sbD.from('nava_discoveries')
           .select('id', { count: 'exact', head: true }).eq('user_uid', uid2);
-        discoveryDoves = dc || 0;
+        if (!dErr && typeof dc === 'number') { discoveryDoves = dc; _cache.disc = dc; }
       }
     } catch(e) {}
 
@@ -2708,16 +2705,19 @@
       { days: 21, doves: 8  },
       { days: 28, doves: 10 }
     ];
-    let streakDoves = 0;
+    let streakDoves = _cache.streak || 0;
     try {
       if (uid2) {
         const sbS = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
         // Read existing rewards + vote history in parallel
-        const [{ data: sr }, { data: voteHistory }] = await Promise.all([
+        const [{ data: sr, error: srErr }, { data: voteHistory }] = await Promise.all([
           sbS.from('nava_streak_rewards').select('streak_days, doves_awarded').eq('user_uid', uid2),
           sbS.from('peace_votes').select('created_at').eq('user_uid', uid2).order('created_at', { ascending: false })
         ]);
-        streakDoves = (sr || []).reduce((s, r) => s + (r.doves_awarded || 0), 0);
+        if (!srErr && Array.isArray(sr)) {
+          streakDoves = sr.reduce((s, r) => s + (r.doves_awarded || 0), 0);
+          _cache.streak = streakDoves;
+        }
 
         // Calculate current active streak AND max-ever streak
         let currentStreak = 0;
@@ -2750,34 +2750,24 @@
         }
 
         // Award milestones on maxStreak (best-ever), not just currentStreak
-        const alreadyClaimed = new Set((sr || []).map(r => r.streak_days));
-        for (const m of PROFILE_STREAK_MILESTONES) {
-          if (maxStreak >= m.days && !alreadyClaimed.has(m.days)) {
-            try {
-              const { error } = await sbS.from('nava_streak_rewards').insert({
-                user_uid: uid2, streak_days: m.days, doves_awarded: m.doves
-              });
-              if (!error) {
-                streakDoves += m.doves;
-                alreadyClaimed.add(m.days);
-              }
-            } catch(e) {}
-          }
-        }
+        // Milestones are awarded by the SERVER when a vote is recorded (nava_award_streak).
+        // This page only reads them: streakDoves above is already the sum of what exists.
       }
     } catch(e) {}
 
     // Referral doves
-    let referralDoves = 0;
+    let referralDoves = _cache.ref || 0;
     try {
       if (refCode) {
         const sb2 = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-        const { data } = await sb2.from('referral_points')
-          .select('id').eq('referral_code', refCode);
-        referralDoves = data ? data.length : 0;
+        // exact count from the server: a plain list is capped at 1000 rows by the API
+        const { count: _rc, error: _rErr } = await sb2.from('referral_points')
+          .select('id', { count: 'exact', head: true }).eq('referral_code', refCode);
+        if (!_rErr && typeof _rc === 'number') { referralDoves = _rc; _cache.ref = _rc; }
       }
     } catch(e) { console.warn('Dove load error', e); }
 
+    try { localStorage.setItem('nava_doves_cache', JSON.stringify(_cache)); } catch(_) {}
     const total = ownActions + discoveryDoves + streakDoves + referralDoves;
     localStorage.setItem('nava_peace_vote_count', ownActions); // votes réels uniquement
     localStorage.setItem('nava_peace_days', total);            // total doves (affichage)
@@ -4196,48 +4186,31 @@
     status.className = 'parrain-entry-status';
 
     try {
-      const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
-      // Code exists ?
-      const { data: codeRow } = await sb.from('peace_votes')
-        .select('user_uid').eq('referral_code', code).limit(1).maybeSingle();
-      if (!codeRow) {
-        status.textContent = 'Code not found. Check with your friend.';
+      // The server validates the code and writes the referral (identity from the Telegram signature)
+      const r = await NAVA_API.setReferrer(code);
+      const st = (r.ok && r.data) ? r.data.status : null;
+      const MSG = {
+        unknown_code:     'Code not found. Check with your friend.',
+        self_referral:    "That's your own code, you can't refer yourself.",
+        already_referred: "You've already been credited for a referral.",
+        mutual_referral:  'This friend was referred by you, so this link is not possible.',
+        too_late:         'A referral code can only be added during your first 7 days.',
+        invalid_code:     'Enter a valid code (at least 4 characters).',
+        not_registered:   'Vote once first, then add the code.',
+      };
+      if (st === 'credited') {
+        try { localStorage.setItem('nava_peace_referred_by', code); } catch(_) {}
+        document.getElementById('parrain-entry-block').style.display = 'none';
+        const lockedBlock = document.getElementById('parrain-locked-block');
+        const lockedText  = document.getElementById('parrain-locked-text');
+        if (lockedBlock) {
+          lockedText.textContent = '🕊 Referral credited! Thank you.';
+          lockedBlock.style.display = '';
+        }
+      } else {
+        status.textContent = (st && MSG[st]) || 'An error occurred. Please try again.';
         status.className = 'parrain-entry-status err';
-        btn.disabled = false; return;
-      }
-
-      // Already credited for anyone ?
-      const { data: rpExist } = await sb.from('referral_points')
-        .select('id').eq('user_uid', uid).limit(1).maybeSingle();
-      if (rpExist) {
-        status.textContent = "You've already been credited for a referral.";
-        status.className = 'parrain-entry-status err';
-        btn.disabled = false; return;
-      }
-
-      // Store in localStorage so the next vote picks it up
-      localStorage.setItem('nava_peace_referred_by', code);
-
-      // Try to credit immediately (if they already voted today, insert directly)
-      const today = new Date().toISOString().split('T')[0];
-      const { data: todayVote } = await sb.from('peace_votes')
-        .select('id').eq('user_uid', uid).gte('created_at', today).limit(1).maybeSingle();
-
-      let credited = false;
-      if (todayVote) {
-        const { error: insErr } = await sb.from('referral_points').insert({ referral_code: code, user_uid: uid });
-        if (!insErr) credited = true;
-      }
-
-      document.getElementById('parrain-entry-block').style.display = 'none';
-      const lockedBlock = document.getElementById('parrain-locked-block');
-      const lockedText  = document.getElementById('parrain-locked-text');
-      if (lockedBlock) {
-        lockedText.textContent = credited
-          ? '🕊 Referral credited! Thank you.'
-          : '🕊 Code saved! Credit will apply on your next vote.';
-        lockedBlock.style.display = '';
+        btn.disabled = false;
       }
     } catch(e) {
       status.textContent = 'An error occurred. Please try again.';
@@ -4268,14 +4241,13 @@
     try {
       const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-      // referral_points = source de vérité : 1 ligne par ami unique (unique constraint)
-      const { data: pts } = await sb
+      // referral_points = source de vérité : 1 ligne par ami (un seul parrain par utilisateur, garanti en base).
+      // Comptage exact côté serveur: une liste est plafonnée à 1000 lignes par l'API.
+      const { count: _cnt } = await sb
         .from('referral_points')
-        .select('user_uid')
+        .select('id', { count: 'exact', head: true })
         .eq('referral_code', refCode);
-
-      // unique user_uid = nb amis = nb doves (contrainte unique garantit 1 ligne/ami)
-      const count = new Set((pts || []).map(r => r.user_uid).filter(Boolean)).size;
+      const count = _cnt || 0;
 
       document.getElementById('ref-points').textContent  = count;
       document.getElementById('ref-friends').textContent = count;
@@ -4565,21 +4537,8 @@
 
         // 3. Record donation in DB
         try {
-          const sbP = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
-          // Insert into nava_donations (history)
-          await sbP.from('nava_donations').insert({
-            user_uid: uid,
-            tier:     tier.key,
-            stars:    tier.stars,
-          });
-
-          // Insert badge in nava_discoveries (idempotent via unique constraint)
-          await sbP.from('nava_discoveries').insert({
-            user_uid: uid,
-            section:  tier.section,
-          });
-
+          // The donation and the donor badge are recorded by the SERVER (bot webhook) once Telegram
+          // confirms the payment. The browser cannot prove it paid, so it writes nothing here.
         } catch(e) { console.warn('Donation record error', e); }
 
         // 4. Update UI — mark as done
@@ -4592,8 +4551,9 @@
         // 5. Toast
         showToastMsg('🕊 THANK YOU — ' + t(tier.titleKey) + '!');
 
-        // 6. Refresh dove count
+        // 6. Refresh dove count (the server records the donor badge when Telegram confirms)
         loadMyDoves();
+        setTimeout(loadMyDoves, 4000);
       });
 
     } catch(e) {

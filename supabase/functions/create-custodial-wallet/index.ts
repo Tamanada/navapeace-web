@@ -10,7 +10,7 @@
 //    Private key is NEVER persisted — re-derived on demand at sign time.
 //
 //  Flow:
-//    1. Verify Telegram initData HMAC (prod) or dev_uid (dev)
+//    1. Verify Telegram initData HMAC (no dev mode)
 //    2. Resolve user_uid from user_telegram
 //    3. Derive Ed25519 keypair deterministically
 //    4. Upsert public_key into user_wallets (idempotent)
@@ -164,14 +164,15 @@ serve(async (req: Request) => {
   }
 
   try {
-    const body = await req.json() as { initData?: string; dev_uid?: string };
-    const { initData, dev_uid } = body;
+    const body = await req.json() as { initData?: string };
+    const { initData } = body;
 
     // ── Identity resolution ────────────────────────────────────
-    const IS_PROD  = !!Deno.env.get('DENO_DEPLOYMENT_ID');
+    // No dev mode: identity always comes from a valid, signed initData.
+    if (!BOT_TOKEN) return json({ error: 'Server misconfigured' }, 500, CORS);
     let user_uid: string | null = null;
 
-    if (IS_PROD) {
+    {
       if (!initData || initData.length < 10)
         return json({ error: 'initData required' }, 401, CORS);
       const check = await verifyInitData(initData, BOT_TOKEN);
@@ -182,8 +183,6 @@ serve(async (req: Request) => {
         .from('user_telegram').select('user_uid')
         .eq('telegram_id', check.userId).maybeSingle();
       user_uid = data?.user_uid ?? null;
-    } else {
-      user_uid = dev_uid ?? null;
     }
 
     if (!user_uid) return json({ error: 'User not found — vote first on the PEACE tab' }, 404, CORS);

@@ -3025,14 +3025,11 @@ async function saveUserFlag(){
   // Sync tous les statuts vers Supabase
   try {
     if(status==='blocked' && prevStatus!=='blocked'){
-      await sb.from('blocked_users').upsert({
-        user_uid: drawerUid,
-        reason: note || 'Blocked by admin',
-        blocked_at: new Date().toISOString(),
-        blocked_by: 'admin'
-      });
+      const _blk = await sb.rpc('nava_block_user', { caller_code: _adminCode, target_uid: drawerUid, block_reason: note || 'Blocked by admin' });
+      if (_blk.error || (_blk.data && _blk.data.error)) throw new Error('block refused');
     } else if(prevStatus==='blocked' && status!=='blocked'){
-      await sb.from('blocked_users').delete().eq('user_uid', drawerUid);
+      const _unb = await sb.rpc('nava_unblock_user', { caller_code: _adminCode, target_uid: drawerUid });
+      if (_unb.error || (_unb.data && _unb.data.error)) throw new Error('unblock refused');
     }
     // Sync flagged / disabled / active → user_moderation
     if(status !== 'active') {

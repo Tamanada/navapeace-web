@@ -24,6 +24,7 @@
   <script src="module_gate.js?v=6"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="supabase_config.js"></script>
+  <script src="nava-api.js?v=1"></script>
   <script src="block_check.js"></script>
   <script src="lang.js?v=8"></script>
   <style>
@@ -641,13 +642,10 @@
     btn.textContent = '⏳ LIAISON...';
 
     try {
-      // Save linked wallet to Supabase
-      if (uid && sb) {
-        await sb.from('user_tge_wallets')
-          .upsert({ user_uid: uid, sol_address: selfCustodyWallet.publicKey, wallet_type: selfCustodyWallet.name.toLowerCase() },
-                  { onConflict: 'user_uid' })
-          .catch(function(){});
-      }
+      // Save linked wallet through the server (identity from the Telegram signature).
+      // No local-only link: tge-claim reads the database, so a failure must be visible.
+      var _lw = await NAVA_API.setWallet(selfCustodyWallet.publicKey, selfCustodyWallet.name);
+      if (!_lw.ok || !_lw.data || _lw.data.status !== 'ok') throw new Error('wallet link refused');
       // Also save locally
       localStorage.setItem('nava_tge_wallet', selfCustodyWallet.publicKey);
       linkedWallet = selfCustodyWallet.publicKey;
@@ -674,9 +672,9 @@
     document.getElementById('sc-linked').style.display = 'none';
     document.getElementById('sc-empty').style.display = 'block';
     // Also remove from Supabase
-    if (uid && sb) {
-      sb.from('user_tge_wallets').delete().eq('user_uid', uid).catch(function(){});
-    }
+    NAVA_API.clearWallet().then(function (r) {
+      if (!r.ok) showToast('Erreur serveur: le wallet n a pas ete retire', 'error');
+    });
     showToast('Wallet retiré — tu peux en lier un autre', 'info');
   }
 
