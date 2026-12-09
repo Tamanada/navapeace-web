@@ -657,6 +657,9 @@
         </div>
       </div>
 
+            <label for="invite" data-i18n="lbl_invite">Invited by a friend? Enter their code (optional)</label>
+      <input type="text" id="invite" name="invite" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="Friend code" data-i18n-ph="ph_invite">
+
       <button type="submit" data-i18n="btn_join">JOIN THE PEACE MAP</button>
     </form>
 
@@ -671,6 +674,9 @@
         localStorage.setItem('nava_peace_referred_by', ref.toUpperCase());
       }
     })();
+
+    // Prefill the invitation field with a code already captured from the link
+    try { const _pre = localStorage.getItem('nava_peace_referred_by'); if (_pre) document.getElementById('invite').value = _pre; } catch (_) {}
 
     // ── Welcome back animation + redirection utilisateur existant ──
     const TODAY        = new Date().toISOString().split('T')[0];
@@ -765,6 +771,12 @@
       const gender       = document.getElementById('gender').value || null;
       const referralCode = localStorage.getItem('nava_peace_ref_code') || genRefCode();
       // Bloquer l'auto-référencement (son propre code de parrainage)
+      // Invitation code typed by the new user: the sure way to be linked to the friend who invited them,
+      // even when the Telegram link did not carry it. It is sent with the first vote (peace.html).
+      try {
+        const _typed = (document.getElementById('invite').value || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (_typed.length >= 4 && _typed.length <= 20) localStorage.setItem('nava_peace_referred_by', _typed);
+      } catch (_) {}
       const _rawRef  = localStorage.getItem('nava_peace_referred_by') || null;
       const referredBy = (_rawRef && _rawRef !== referralCode) ? _rawRef : null;
       const userUid      = localStorage.getItem('nava_peace_uid') || genUID();
@@ -820,8 +832,12 @@
       setTimeout(() => spawnParticles(overlay), 700);
 
       // After 3.2s → fade out → redirect
+      // The user has just been through the splash and the welcome words: peace.html must not send
+      // them back to the splash because the registration took more than the 10 minute cooldown.
+      try { localStorage.setItem('nava_splash_shown', Date.now().toString()); } catch (_) {}
       setTimeout(() => {
         overlay.classList.add('hiding');
+        try { localStorage.setItem('nava_splash_shown', Date.now().toString()); } catch (_) {}
         setTimeout(() => window.location.href = 'peace.html', 600);
       }, 3200);
     }

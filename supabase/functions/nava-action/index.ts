@@ -148,22 +148,42 @@ Deno.serve(async (req: Request) => {
 
   try {
     if (action === 'vote') {
+      // The invitation code also travels inside the SIGNED initData (start_param = the code in the
+      // t.me/NavaPeaceBot/app?startapp=CODE link). The browser copy can be lost between pages, so
+      // the signed one is the fallback and a second chance: it cannot be forged by the client.
+      const startParam = str(new URLSearchParams(initData).get('start_param'), 20);
+      const clientRef  = str(body.referred_by, 20);
       const r = await rpc('nava_register_vote', {
         p_telegram_id:   userId,
         p_country:       str(body.country, 60),
         p_age:           intOrNull(body.age),
         p_gender:        str(body.gender, 30),
         p_proposed_code: str(body.proposed_code, 12),
-        p_referred_by:   str(body.referred_by, 20),
+        p_referred_by:   clientRef ?? startParam,
         p_ts:            isoOrNull(body.ts),
       });
-      return r.ok ? json(r.data, 200, CORS) : json({ error: 'Action failed' }, 500, CORS);
+      if (!r.ok) return json({ error: 'Action failed' }, 500, CORS);
+
+      let status = (r.data as Record<string, unknown> | null)?.referral_status ?? null;
+      // first code was refused (unknown, malformed) but the signed link carries another one: try it
+      if (startParam && clientRef && startParam !== clientRef && status !== 'credited' && status !== 'already_referred') {
+        const r2 = await rpc('nava_set_referrer', { p_telegram_id: userId, p_code: startParam });
+        const st2 = (r2.data as Record<string, unknown> | null)?.status;
+        if (r2.ok && st2) {
+          status = st2;
+          if (r.data && typeof r.data === 'object') (r.data as Record<string, unknown>).referral_status = st2;
+        }
+      }
+      // diagnostic line, no identity and no code: what reached the server and what it decided
+      console.log(JSON.stringify({ evt: 'vote', client_ref: !!clientRef, start_param: !!startParam, referral_status: status }));
+      return json(r.data, 200, CORS);
     }
 
     if (action === 'set_referrer') {
       const code = str(body.code, 20);
       if (!code) return json({ status: 'invalid_code' }, 400, CORS);
       const r = await rpc('nava_set_referrer', { p_telegram_id: userId, p_code: code });
+      console.log(JSON.stringify({ evt: 'set_referrer', status: (r.data as Record<string, unknown> | null)?.status ?? null }));
       return r.ok ? json(r.data, 200, CORS) : json({ error: 'Action failed' }, 500, CORS);
     }
 
