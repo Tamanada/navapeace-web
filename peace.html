@@ -196,7 +196,9 @@
       height: min(420px, calc(100vw - 48px));
       border-radius: 50%;
       border: none;
-      background: transparent;
+      /* soft glow that reaches 0 exactly at the circle edge: no visible disc */
+      background: radial-gradient(circle closest-side, rgba(90,198,238,0.42) 0%, rgba(90,198,238,0.30) 55%, rgba(90,198,238,0.10) 80%, rgba(90,198,238,0) 100%);
+      -webkit-tap-highlight-color: transparent;
       color: rgba(255,255,255,0.85);
       font-family: 'Nasalization', Arial, sans-serif;
       font-size: 52px;
@@ -205,11 +207,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow:
-        0 0 50px 18px rgba(90, 198, 238, 0.45),
-        0 0 100px 40px rgba(58, 172, 223, 0.28),
-        0 0 160px 70px rgba(30, 140, 196, 0.15);
-      transition: transform 0.15s, box-shadow 0.3s;
+      transition: transform 0.15s;
       outline: none;
       overflow: hidden;
     }
@@ -223,6 +221,9 @@
       transition: opacity 0.4s;
       opacity: 1;
       position: absolute;
+      /* dove and ring stay sharp (up to 50%), then the blue disc melts away before the clip edge (65%) */
+      -webkit-mask-image: radial-gradient(circle closest-side, #000 48%, rgba(0,0,0,0.72) 53%, rgba(0,0,0,0.36) 58%, rgba(0,0,0,0.10) 62%, transparent 65%);
+              mask-image: radial-gradient(circle closest-side, #000 48%, rgba(0,0,0,0.72) 53%, rgba(0,0,0,0.36) 58%, rgba(0,0,0,0.10) 62%, transparent 65%);
     }
 
     /* ── BUTTON HINT TEXT ── */
