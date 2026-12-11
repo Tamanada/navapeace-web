@@ -1,7 +1,7 @@
 // ── NAVA PEACE · Service Worker ───────────────────────────────────────────────
 // Handles: Push notifications + Static asset caching (PWA offline support)
 
-const CACHE_VERSION = 'nava-peace-v10';
+const CACHE_VERSION = 'nava-peace-v11';
 const STATIC_ASSETS = [
   '/',
   '/peace.html',

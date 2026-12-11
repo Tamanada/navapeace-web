@@ -57,3 +57,28 @@ function getShareLink(refCode) {
   }
   return 'https://nava-peace.app';
 }
+
+/**
+ * Ask the user to let the bot send the daily reminder (Telegram's own popup, no custom text).
+ * Without this permission Telegram refuses every message to people who never pressed Start.
+ * Asked on the two main screens only, and not again for 7 days after it was shown.
+ */
+function navaAskWriteAccess() {
+  try {
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (!tg || !NAVA_TG.isTelegram || !tg.requestWriteAccess) return false;
+    if (!tg.isVersionAtLeast || !tg.isVersionAtLeast('6.9')) return false;
+    if (NAVA_TG.user.allows_write_to_pm) return false;
+    var key = 'nava_write_asked_' + NAVA_TG.uid; // per account: one phone can hold several
+    var last = parseInt(localStorage.getItem(key) || '0', 10);
+    if (Date.now() - last < 7 * 24 * 60 * 60 * 1000) return false;
+    tg.requestWriteAccess(); // throws if another popup is open: then we try again next visit
+    localStorage.setItem(key, String(Date.now()));
+    return true;
+  } catch (e) { return false; }
+}
+
+// Cloudflare serves the pages without ".html" (/peace, /map), so both forms are matched.
+try {
+  if (/\/(peace|map)(\.html)?$/.test(window.location.pathname)) setTimeout(navaAskWriteAccess, 2500);
+} catch (e) { /* no window.location */ }
